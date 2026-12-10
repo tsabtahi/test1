@@ -5,8 +5,11 @@
       -> feature channels per transform bin:  logZ  logZ1  logZ2  coh_re  coh_im   (pick with --det-channels)
       -> resampled onto a north-up east/north image, --det-pixel-m per pixel (default 1 m: 512 x 512 for 512 m),
          from the crop's own geometry, so the image is in the same frame as the labels
-      -> a torchvision detector: Faster R-CNN (default), RetinaNet or FCOS, with a ResNet-FPN backbone whose first
-         conv takes the chosen channels (ImageNet weights, RGB filters averaged over the new channels)
+      -> a detector (--detector):
+           fasterrcnn (default), retinanet, fcos: torchvision, ResNet-FPN backbone whose first conv takes the chosen
+             channels (ImageNet weights, RGB filters averaged over the new channels)
+           rfdetr: RF-DETR transformer (DINOv2 ViT + deformable DETR decoder, COCO weights), --rfdetr-size
+             nano / small / medium / large; its patch embedding takes the chosen channels the same way
 
 No ResNet-18 stem or heat/offset/size heads: the detector's own anchors, losses and NMS. Ignored ships (cut off by
 the crop edge, or crowd) are left out of the training targets. Output boxes are converted back to crop-local metres
@@ -73,6 +76,10 @@ class DetShipNet(nn.Module):
         self.ch = [CHANNELS.index(c) for c in cfg.get("det_channels") or CHANNELS]
         self.front = _Front(cfg["pulses"], cfg["samples"], self.n, self.px, not cfg.get("fixed_dft", False))
         kind, bname = cfg.get("detector", "fasterrcnn"), cfg.get("det_backbone", "resnet50")
+        if kind == "rfdetr":                                     # transformer detector: no ResNet / FPN / anchors
+            self.det = RFDETRDetector(cfg.get("rfdetr_size", "small"), len(self.ch), self.n,
+                                      cfg.get("pretrained", True), cfg.get("max_objs", 100))
+            return
         retina_like = kind in ("retinanet", "fcos")
         bb = _backbone(bname, len(self.ch), cfg.get("pretrained", True), retina_like)
         # ships are 5-400 m long and lie at any heading (axis-aligned boxes): small anchors, wide aspect ratios
@@ -136,6 +143,90 @@ class DetShipNet(nn.Module):
             res = self.det(list(img))
         dets = [(r["scores"].float(), self.px2m(r["boxes"].float())) for r in res]
         return dict(dets=dets, image=img)
+
+
+class RFDETRDetector(nn.Module):
+    """RF-DETR (Roboflow, Apache-2.0: DINOv2 windowed ViT backbone + LW-DETR deformable decoder, Hungarian matching,
+    no anchors, no NMS) behind the same interface as the torchvision detectors above:
+        training:  det(list of (C, n, n) images, targets with pixel xyxy boxes)  ->  dict of weighted losses
+        eval:      det(list of images)                                        ->  [dict(boxes=xyxy px, scores)]
+    The ViT's patch embedding is rebuilt for the C feature channels (pretrained RGB filters averaged, as for the
+    ResNet conv1). The image is resized to the variant's native resolution (small = 512 = our 1 m image, no resize).
+    Pretrained COCO weights come from RF_HOME (filled in the Docker image); without them the model starts random."""
+    SIZES = {"nano": "RFDETRNanoConfig", "small": "RFDETRSmallConfig", "medium": "RFDETRMediumConfig",
+             "large": "RFDETRLargeConfig"}
+
+    def __init__(self, size, in_ch, n, pretrained, max_objs):
+        super().__init__()
+        import os, logging
+        import rfdetr.config as rc
+        from rfdetr.models import build_model_from_config, build_criterion_from_config, load_pretrain_weights
+        from rfdetr.assets.model_weights import get_model_cache_dir
+        logging.getLogger("rfdetr").setLevel(logging.ERROR)
+        Cfg = getattr(rc, self.SIZES[size])
+        weights = None
+        if pretrained:
+            weights = os.path.join(get_model_cache_dir(), Cfg.model_fields["pretrain_weights"].default)
+        mc = Cfg(num_classes=1, pretrain_weights=weights)
+        tc = rc.TrainConfig(dataset_dir=".", output_dir=".")
+        self.model = build_model_from_config(mc, tc)
+        if weights:
+            try:
+                load_pretrain_weights(self.model, mc)
+                print(f"  RF-DETR {size}: COCO weights from {weights}")
+            except Exception as e:                             # offline / not in the image: random start
+                print(f"  RF-DETR {size}: pretrained weights not available ({type(e).__name__}: {e}); "
+                      "starting from random weights")
+        else:
+            print(f"  RF-DETR {size}: random weights")
+        self.criterion, _ = build_criterion_from_config(mc, tc)
+        self.res, self.n, self.max_objs = int(mc.resolution), n, max_objs
+        pe = [m for name, m in self.model.named_modules() if name.endswith("patch_embeddings")][0]
+        old = pe.projection
+        new = nn.Conv2d(in_ch, old.out_channels, old.kernel_size, old.stride, bias=old.bias is not None)
+        new.weight.data = old.weight.data.mean(1, keepdim=True).repeat(1, in_ch, 1, 1) * (3 / in_ch)
+        if old.bias is not None:
+            new.bias.data = old.bias.data.clone()
+        pe.projection, pe.num_channels = new, in_ch
+        for m in self.model.modules():                         # the ViT config records the channel count too
+            if hasattr(m, "config") and hasattr(m.config, "num_channels"):
+                m.config.num_channels = in_ch
+
+    def _run(self, images):
+        x = torch.stack(images)
+        if x.shape[-1] != self.res:
+            x = F.interpolate(x, size=(self.res, self.res), mode="bilinear", align_corners=False)
+        return self.model(x)
+
+    def forward(self, images, targets=None):
+        out = self._run(images)
+        if self.training:
+            n = float(self.n)
+            tg = []
+            for t in targets:
+                bx = t["boxes"] / n                              # pixel xyxy -> normalised cx, cy, w, h
+                tg.append(dict(labels=torch.zeros(len(bx), dtype=torch.int64, device=bx.device),
+                               boxes=torch.stack([(bx[:, 0] + bx[:, 2]) / 2, (bx[:, 1] + bx[:, 3]) / 2,
+                                                  bx[:, 2] - bx[:, 0], bx[:, 3] - bx[:, 1]], 1)))
+            ld = self.criterion(out, tg)
+            wd = self.criterion.weight_dict
+            grouped = {}                                       # aux decoder layers / encoder summed per loss type
+            for k, v in ld.items():
+                if k in wd:
+                    base = k.split("_enc")[0].rstrip("0123456789").rstrip("_")
+                    grouped[base] = grouped.get(base, 0.0) + v * wd[k]
+            return grouped
+        logits, boxes = out["pred_logits"].float(), out["pred_boxes"].float()
+        sc = torch.sigmoid(logits[..., 0])                     # class 0 = ship
+        res = []
+        for s, b in zip(sc, boxes):
+            k = min(self.max_objs, len(s))
+            top = s.topk(k)
+            bb = b[top.indices] * self.n
+            xyxy = torch.stack([bb[:, 0] - bb[:, 2] / 2, bb[:, 1] - bb[:, 3] / 2,
+                                bb[:, 0] + bb[:, 2] / 2, bb[:, 1] + bb[:, 3] / 2], 1).clamp(0, self.n)
+            res.append(dict(boxes=xyxy, scores=top.values, labels=torch.ones_like(top.indices)))
+        return res
 
 
 class _null:

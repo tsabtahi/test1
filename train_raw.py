@@ -467,7 +467,9 @@ def cfg_of(a):
                 dec_dim=a.dec_dim, dec_heads=a.dec_heads, dec_layers=a.dec_layers, giou_weight=a.giou_weight, amp=a.amp, tol_m=a.tol_m,
                 eval_tol_m=a.eval_tol_m, aug=a.aug, aug_p=a.aug_p, aug_min_frac=a.aug_min_frac, aug_snr_db=a.aug_snr_db,
                 arch=a.arch, pretrained=not a.no_pretrained, fixed_dft=a.fixed_dft, detector=a.detector,
-                det_backbone=a.det_backbone, det_pixel_m=a.det_pixel_m, det_channels=a.det_channels)
+                det_backbone=a.det_backbone, det_pixel_m=a.det_pixel_m, det_channels=a.det_channels,
+                rfdetr_size=a.rfdetr_size,
+                grad_clip=a.grad_clip if a.grad_clip is not None else (0.1 if a.detector == "rfdetr" else 5.0))
 
 
 def build_model(cfg):
@@ -594,7 +596,7 @@ def train(a):
             loss = sum(losses.values())
             opt.zero_grad(set_to_none=True)
             loss.backward()
-            gn = float(nn.utils.clip_grad_norm_(model.parameters(), 5.0))
+            gn = float(nn.utils.clip_grad_norm_(model.parameters(), cfg.get("grad_clip", 5.0)))
             opt.step(); sched.step()
             step += 1; seen += len(b["X"]) * world
             hist.append(loss.item())
@@ -947,8 +949,12 @@ def parser():
     t.add_argument("--aug-p", type=float, default=0.5, help="probability of each augmentation")
     t.add_argument("--aug-min-frac", type=float, default=0.6, help="shortest kept run of pulses / frequencies")
     t.add_argument("--aug-snr-db", type=float, default=0.0, help="lowest SNR of the added noise, dB")
-    t.add_argument("--detector", choices=["fasterrcnn", "retinanet", "fcos"], default="fasterrcnn",
-                   help="det: which torchvision detector")
+    t.add_argument("--detector", choices=["fasterrcnn", "retinanet", "fcos", "rfdetr"], default="fasterrcnn",
+                   help="det: fasterrcnn / retinanet / fcos (torchvision, ResNet-FPN) or rfdetr (transformer)")
+    t.add_argument("--rfdetr-size", choices=["nano", "small", "medium", "large"], default="small",
+                   help="det rfdetr: model size (native input 384 / 512 / 576 / 704 px; small = our 512 px, no resize)")
+    t.add_argument("--grad-clip", type=float, default=None,
+                   help="gradient-norm clip (default 0.1 for rfdetr, as DETR models are trained; 5.0 otherwise)")
     t.add_argument("--det-backbone", choices=["resnet18", "resnet34", "resnet50"], default="resnet50",
                    help="det: ResNet-FPN backbone (ImageNet weights unless --no-pretrained)")
     t.add_argument("--det-pixel-m", type=float, default=1.0, help="det: pixel of the north-up feature image, m")

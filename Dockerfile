@@ -14,7 +14,8 @@
 #       --entrypoint torchrun cphd-gpu --nproc_per_node=4 /app/train_detector.py train \
 #       --crops /crops --ann-root /ann --out /runs/r1
 #   raw phase-history model: same line with /app/train_raw.py in place of /app/train_detector.py
-#   standard detector on the Fourier features: train_raw.py ... --arch det --detector fasterrcnn|retinanet|fcos
+#   standard detector on the Fourier features: train_raw.py ... --arch det --detector fasterrcnn|retinanet|fcos|rfdetr
+#   compare runs:  python /app/compare_runs.py /runs/det_frcnn /runs/det_rfdetr_s --out /runs/compare.png
 #
 # Box adjust web page (then on the laptop: ssh -L 8765:localhost:8765 tabtahi@geohub3, open http://localhost:8765):
 #   mkdir -p /home/tabtahi/SATLOCK/dataset/annotations_adjusted
@@ -44,10 +45,17 @@ RUN pip install tensorboard
 # ResNet-34 ImageNet weights for train_raw.py --arch det --det-backbone resnet34 (own layer: the one above stays cached)
 RUN python -c "import torchvision; torchvision.models.resnet34(weights='DEFAULT')" && chmod -R a+rX /app/torch
 
+# RF-DETR (train_raw.py --arch det --detector rfdetr) and its four COCO checkpoints in RF_HOME, fetched from
+# repo.roboflow.com at build time (own layer: the ones above stay cached)
+ENV RF_HOME=/app/rfdetr_weights
+RUN pip install rfdetr==1.13.1 \
+ && python -c "import os; from rfdetr.assets.model_weights import download_pretrain_weights as d, get_model_cache_dir as h; os.makedirs(h(), exist_ok=True); N=('rf-detr-nano.pth', 'rf-detr-small.pth', 'rf-detr-medium.pth', 'rf-detr-large-2026.pth'); [d(os.path.join(h(), n)) for n in N]; miss=[n for n in N if not os.path.isfile(os.path.join(h(), n))]; assert not miss, f'RF-DETR weights not downloaded: {miss}'" \
+ && ls -la /app/rfdetr_weights && chmod -R a+rX /app/rfdetr_weights
+
 # writable caches for any --user (CuPy kernel cache, matplotlib); after the pip layer so it stays cached
 ENV HOME=/tmp CUPY_CACHE_DIR=/tmp/cupy_cache MPLCONFIGDIR=/tmp/matplotlib
 
 WORKDIR /app
-COPY build_crops.py train_detector.py train_raw.py train_viz.py fourier_net.py det_net.py png_output.py box_adjust_server.py heat_regions.py layer_viewer.py /app/
+COPY build_crops.py train_detector.py train_raw.py train_viz.py fourier_net.py det_net.py png_output.py box_adjust_server.py heat_regions.py layer_viewer.py compare_runs.py /app/
 ENTRYPOINT ["python"]
 CMD ["/app/train_detector.py", "--help"]

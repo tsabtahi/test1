@@ -7,6 +7,7 @@ For any crop of the run's validation (or training) scenes it shows every stage:
     features on the ground                    the same 5 channels resampled north-up (what --arch det sees)
     fourier:  conv1  layer1  layer2  fuse  (radar frame)  ->  sampled to cells  trunk  heat  offset  size
     det:      conv1  layer1..layer4  FPN levels  RPN objectness  (ground frame)  ->  detections
+    rfdetr:   ViT stages (DINOv2 feature maps)  projector  (ground frame)  ->  detections
 each as channel thumbnails (sortable) plus a large view with the ship boxes (ground frame) or the ship centres mapped
 into the radar bins (radar frame).
 
@@ -153,6 +154,20 @@ class Viewer:
             add("offset", out["off"], "ground", "centre offset within the cell (east, north)")
             add("size", out["size"], "ground", "log box size, metres (east, north)")
             dets = tr.decode(out, self.cfg, thr=0.05)[0]
+        elif self.cfg.get("detector") == "rfdetr":
+            bb = m.det.model.backbone[0]
+            vit, proj = [], []
+            hooks += [bb.encoder.register_forward_hook(lambda mod, inp, out: vit.extend(out)),
+                      bb.projector.register_forward_hook(lambda mod, inp, out: proj.extend(out))]
+            out = m(b)
+            for k, v in enumerate(vit):
+                add(f"ViT stage {k + 1}", v, "ground", "DINOv2 windowed ViT feature map passed to the decoder "
+                    f"(stage {k + 1} of {len(vit)}, 1 token per 16 px; resized input)")
+            for k, v in enumerate(proj):
+                add(f"projector {k + 1}" if len(proj) > 1 else "projector", v, "ground",
+                    "the ViT stages fused into the decoder's feature map (256 ch)")
+            s, bx = out["dets"][0]
+            dets = (s.cpu().numpy(), bx.cpu().numpy())
         else:
             body, det = m.det.backbone.body, m.det
             hooks += [body.relu.register_forward_hook(hk("conv1", "ground", "conv1 + BN + ReLU, stride 2 (64 ch)"))]
@@ -240,7 +255,7 @@ class Viewer:
                 for g, ig in zip(rec["gt"], rec["ign"]):
                     d.rectangle([(g[0] + self.H) * sc, (self.H - g[3]) * sc, (g[2] + self.H) * sc, (self.H - g[1]) * sc],
                                 outline=(255, 230, 0) if ig else (60, 255, 90), width=max(1, W // 300))
-                if name.startswith(("heat", "features on", "RPN", "FPN")) or name == "trunk":
+                if name.startswith(("heat", "features on", "RPN", "FPN", "ViT", "projector")) or name == "trunk":
                     for sco, bx in zip(*rec["dets"]):
                         if sco >= 0.3:
                             d.rectangle([(bx[0] + self.H) * sc, (self.H - bx[3]) * sc, (bx[2] + self.H) * sc,
@@ -484,7 +499,9 @@ def make_handler(v):
                     return self.send(200, PAGE.encode(), "text/html; charset=utf-8")
                 if u.path == "/api/info":
                     c = v.cfg
-                    html = (f"arch <b>{v.arch}</b>" + (f" ({c.get('detector')}, {c.get('det_backbone')})" if v.arch == "det" else "") +
+                    dd = (f"rfdetr-{c.get('rfdetr_size', 'small')}" if c.get("detector") == "rfdetr" else
+                          f"{c.get('detector')}, {c.get('det_backbone')}")
+                    html = (f"arch <b>{v.arch}</b>" + (f" ({dd})" if v.arch == "det" else "") +
                             f", epoch {v.epoch}<br>{os.path.basename(os.path.dirname(os.path.abspath(v.a.ckpt)))}/"
                             f"{os.path.basename(v.a.ckpt)}<br>DFT {'fixed' if c.get('fixed_dft') else 'learnable'}; split {v.a.split}")
                     crops = [dict(i=i, crop_id=v.ds.meta[i]["crop_id"], n_pos=int(v.ds.meta[i].get("n_pos", 0))) for i in v.order]
