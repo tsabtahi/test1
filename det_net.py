@@ -145,6 +145,43 @@ class DetShipNet(nn.Module):
         return dict(dets=dets, image=img)
 
 
+def _ensure_assignment_solver():
+    """RF-DETR's matcher solves the Hungarian matching on the GPU with the optional package torch_linear_assignment
+    (Triton). If it is missing, or its kernel fails, use SciPy's exact solver (what RF-DETR itself uses on CPU)."""
+    import numpy as np
+    from scipy.optimize import linear_sum_assignment
+    from rfdetr.models import _assignment
+    if getattr(_assignment._solve_to_indices, "_cphd_patched", False):
+        return
+    original = _assignment._solve_to_indices
+    state = {"gpu": True}
+    try:
+        import torch_linear_assignment  # noqa: F401
+    except ImportError:
+        state["gpu"] = False
+        print("  RF-DETR: torch_linear_assignment not installed, matching with SciPy on the CPU")
+
+    def scipy_solve(stacked, num_matches):
+        c = stacked.detach().float().cpu().numpy()
+        rows = np.zeros((len(c), num_matches), np.int64)
+        cols = np.zeros((len(c), num_matches), np.int64)
+        for p in range(len(c)):
+            r, k = linear_sum_assignment(c[p])                 # rows come back in ascending order
+            rows[p], cols[p] = r[:num_matches], k[:num_matches]
+        return torch.from_numpy(rows), torch.from_numpy(cols)
+
+    def solve(stacked, num_matches):
+        if state["gpu"]:
+            try:
+                return original(stacked, num_matches)
+            except Exception as e:                             # e.g. Triton kernel not usable here
+                state["gpu"] = False
+                print(f"  RF-DETR: GPU matching failed ({type(e).__name__}: {e}); using SciPy from now on")
+        return scipy_solve(stacked, num_matches)
+    solve._cphd_patched = True
+    _assignment._solve_to_indices = solve
+
+
 class RFDETRDetector(nn.Module):
     """RF-DETR (Roboflow, Apache-2.0: DINOv2 windowed ViT backbone + LW-DETR deformable decoder, Hungarian matching,
     no anchors, no NMS) behind the same interface as the torchvision detectors above:
@@ -163,6 +200,7 @@ class RFDETRDetector(nn.Module):
         from rfdetr.models import build_model_from_config, build_criterion_from_config, load_pretrain_weights
         from rfdetr.assets.model_weights import get_model_cache_dir
         logging.getLogger("rfdetr").setLevel(logging.ERROR)
+        _ensure_assignment_solver()
         Cfg = getattr(rc, self.SIZES[size])
         weights = None
         if pretrained:
