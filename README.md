@@ -2,11 +2,10 @@
 
 
 ```
-docker run -d --name layers --gpus '"device=1"' --ipc=host --user $(id -u):$(id -g) -e HOME=/tmp \
-  -p 127.0.0.1:8770:8770 \
+docker run -d --name det_rf --gpus '"device=1"' --ipc=host --user $(id -u):$(id -g) -e HOME=/tmp \
   -v /home/tabtahi/SATLOCK/dataset/annotations_adjusted:/ann:ro \
   -v /home/tabtahi/SATLOCK/dataset/cphd_crops:/crops:ro -v /home/tabtahi/SATLOCK/runs:/runs \
-  cphd-gpu /app/layer_viewer.py --ckpt /runs/det_frcnn/best.pt --crops /crops --ann-root /ann \
-  --split val --host 0.0.0.0
-"
+  cphd-gpu /app/train_raw.py train --crops /crops --ann-root /ann --out /runs/det_rfdetr_s \
+  --only-adjusted --arch det --detector rfdetr --rfdetr-size small --fixed-dft --aug --amp \
+  --batch 4 --epochs 10 --samples-per-epoch 2000 --lr 1e-4 --shift-m 128 --collage-every 2
 ```
