@@ -45,10 +45,11 @@ RUN pip install tensorboard
 # ResNet-34 ImageNet weights for train_raw.py --arch det --det-backbone resnet34 (own layer: the one above stays cached)
 RUN python -c "import torchvision; torchvision.models.resnet34(weights='DEFAULT')" && chmod -R a+rX /app/torch
 
-# RF-DETR (train_raw.py --arch det --detector rfdetr) and its four COCO checkpoints in RF_HOME, fetched from
+# RF-DETR (train_raw.py --arch det --detector rfdetr), its GPU Hungarian matcher (Triton), and its four COCO
+# checkpoints in RF_HOME, fetched from
 # repo.roboflow.com at build time (own layer: the ones above stay cached)
 ENV RF_HOME=/app/rfdetr_weights
-RUN pip install rfdetr==1.13.1 \
+RUN pip install rfdetr==1.13.1 torch-linear-assignment==0.1.0 \
  && python -c "import os; from rfdetr.assets.model_weights import download_pretrain_weights as d, get_model_cache_dir as h; os.makedirs(h(), exist_ok=True); N=('rf-detr-nano.pth', 'rf-detr-small.pth', 'rf-detr-medium.pth', 'rf-detr-large-2026.pth'); [d(os.path.join(h(), n)) for n in N]; miss=[n for n in N if not os.path.isfile(os.path.join(h(), n))]; assert not miss, f'RF-DETR weights not downloaded: {miss}'" \
  && ls -la /app/rfdetr_weights && chmod -R a+rX /app/rfdetr_weights
 
