@@ -9,4 +9,9 @@ docker run -d --name det_rf --gpus '"device=1"' --ipc=host --user $(id -u):$(id 
   cphd-gpu /app/train_raw.py train --crops /crops --ann-root /ann --out /runs/det_rfdetr_s_e40 \
   --only-adjusted --arch det --detector rfdetr --rfdetr-size small --fixed-dft --aug --amp \
   --batch 4 --epochs 40 --samples-per-epoch 2000 --lr 1e-4 --shift-m 128 --collage-every 4
+
+docker rm -f tb_adj 2>/dev/null
+docker run -d --name tb_adj --user $(id -u):$(id -g) -e HOME=/tmp -p 127.0.0.1:6007:6006 \
+  -v /home/tabtahi/SATLOCK/runs:/runs:ro --entrypoint tensorboard cphd-gpu \
+  --logdir_spec frcnn:/runs/det_frcnn,rfdetr:/runs/det_rfdetr_s_e40 --host 0.0.0.0 --port 6006 --load_fast=false
 ```
