@@ -24,3 +24,15 @@ docker run -d --name fewshot-api --gpus all \
   --restart unless-stopped \
   fewshot-api
 ```
+
+```
+docker rm -f fewshot-api 2>/dev/null
+docker run -d --name fewshot-api --gpus all \
+  -p 8020:8000 \
+  -v $(pwd):/fewshot \
+  -v $(pwd)/torch_cache:/root/.cache/torch \
+  -w /fewshot \
+  --restart unless-stopped \
+  <image> \
+  uvicorn api_server:app --host 0.0.0.0 --port 8000
+```
