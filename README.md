@@ -15,3 +15,12 @@ docker run -d --name tb_adj --user $(id -u):$(id -g) -e HOME=/tmp -p 127.0.0.1:6
   -v /home/tabtahi/SATLOCK/runs:/runs:ro --entrypoint tensorboard cphd-gpu \
   --logdir_spec frcnn:/runs/det_frcnn,rfdetr:/runs/det_rfdetr_s_e40 --host 0.0.0.0 --port 6006 --load_fast=false
 ```
+
+```
+docker run -d --name fewshot-api --gpus all \
+  -p 8020:8000 \
+  -v $(pwd)/weights:/fewshot/weights \
+  -v $(pwd)/torch_cache:/root/.cache/torch \
+  --restart unless-stopped \
+  fewshot-api
+```
